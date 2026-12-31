@@ -33,7 +33,7 @@ if __name__ == '__main__':
         with open(design_files[df], 'r') as f:
             designs[df] = yaml.safe_load(f)['design']
     print(df, body, designs[df])
-    exit()
+
     test_garments = [MetaGarment(df, body, designs[df]) for df in designs]
 
     for piece in test_garments:

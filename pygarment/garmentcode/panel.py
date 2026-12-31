@@ -5,6 +5,7 @@ from scipy.spatial.transform import Rotation as R
 
 from pygarment.pattern.core import BasicPattern
 from pygarment.garmentcode.base import BaseComponent
+from pygarment.garmentcode.features import feature_record
 from pygarment.garmentcode.edge import Edge, EdgeSequence, CircleEdge
 from pygarment.garmentcode.utils import close_enough, vector_align_3D
 from pygarment.garmentcode.operators import cut_into_edge
@@ -34,6 +35,23 @@ class Panel(BaseComponent):
         self.rotation = R.from_euler('XYZ', [0, 0, 0])  # zero rotation
         # NOTE: initiating with empty sequence allows .append() to it safely
         self.edges = EdgeSequence()
+        self.collar_role = None
+        self.features = []
+        self.internal_interfaces = []
+        self.separate_preview = False
+
+    def add_internal_interface(self, points):
+        from pygarment.garmentcode.features import InternalInterface
+        path = InternalInterface(self.name, len(self.internal_interfaces), points)
+        self.internal_interfaces.append(path)
+        return path
+
+    def add_feature(self, feature):
+        if hasattr(feature, 'reference'):
+            raise ValueError('Feature is already attached to a panel')
+        feature.reference = {'panel': self.name, 'feature': len(self.features)}
+        self.features.append(feature)
+        return feature
 
     # Info
     def pivot_3D(self):
@@ -110,6 +128,11 @@ class Panel(BaseComponent):
             # FIXME Replicate rotation
 
         # UPD vertex locations relative to new pivot
+        for path in self.internal_interfaces:
+            path.points -= np.trunc(point_2d)
+        for feature in self.features:
+            x, y = feature.position
+            feature.position = (x - int(point_2d[0]), y - int(point_2d[1]))
         for v in self.edges.verts():
             v[0] -= int(point_2d[0])
             v[1] -= int(point_2d[1])
@@ -218,6 +241,11 @@ class Panel(BaseComponent):
 
             # Vertices
             self.edges.reflect([0, 0], [0, 1])
+            for path in self.internal_interfaces:
+                path.points[:, 0] *= -1
+            for feature in self.features:
+                x, y = feature.position
+                feature.position = (-x, y)
             
             # Position
             self.translation[0] *= -1
@@ -310,6 +338,15 @@ class Panel(BaseComponent):
         # Add panel label, if known
         if self.label:
             panel.label = self.label
+
+        if self.collar_role:
+            panel.collar_role = self.collar_role
+        if self.separate_preview:
+            panel.separate_preview = True
+        if self.internal_interfaces:
+            panel.internal_interfaces = [path.points.tolist() for path in self.internal_interfaces]
+        if self.features:
+            panel.features = [feature_record(feature) for feature in self.features]
 
         spattern = BasicPattern()
         spattern.name = self.name

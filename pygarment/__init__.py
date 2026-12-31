@@ -4,6 +4,7 @@
 
 # Building blocks
 from pygarment.garmentcode.component import Component
+from pygarment.garmentcode.features import Button, Buttonhole, ButtonClosure, InternalInterface
 from pygarment.garmentcode.panel import Panel
 from pygarment.garmentcode.edge import Edge, CircleEdge, CurveEdge, EdgeSequence
 from pygarment.garmentcode.connector import Stitches

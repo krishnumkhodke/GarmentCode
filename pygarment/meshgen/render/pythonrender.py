@@ -157,7 +157,7 @@ def render(
     image = Image.fromarray(color)
     image.save(paths.render_path(side), "PNG")
 
-def load_meshes(paths:PathCofig, body_v, body_f):
+def load_meshes(paths:PathCofig, body_v, body_f, *, fabric=None):
     # Load body mesh
     body_mesh = trimesh.Trimesh(body_v, body_f)
     body_mesh.vertices = body_mesh.vertices / 100
@@ -172,10 +172,19 @@ def load_meshes(paths:PathCofig, body_v, body_f):
 
     #Load garment mesh
     garm_mesh = trimesh.load_mesh(str(paths.g_sim))  # NOTE: Includes the texture
+    from pygarment.meshgen.render.textile import needs_textile_parts, textile_parts
+    if needs_textile_parts(fabric, paths):
+        detailed = textile_parts(garm_mesh, fabric, paths)
+        for part in detailed:
+            part.apply_scale(.01)
+        return pyrender.Mesh.from_trimesh(detailed, smooth=True), pyrender_body_mesh
     garm_mesh.vertices = garm_mesh.vertices / 100   # scale to m
 
     # Material adjustments
     material = garm_mesh.visual.material.to_pbr()
+    if fabric:
+        material.roughnessFactor = fabric.properties().roughness
+        material.metallicFactor = 0.
     material.baseColorFactor = [1., 1., 1., 1.]
     material.doubleSided = True  # color both face sides  
     # NOTE remove transparency -- add white background just in case
@@ -189,9 +198,9 @@ def load_meshes(paths:PathCofig, body_v, body_f):
     
     return pyrender_garm_mesh, pyrender_body_mesh
 
-def render_images(paths: PathCofig, body_v, body_f, render_props):
+def render_images(paths: PathCofig, body_v, body_f, render_props, *, fabric=None):
 
-    pyrender_garm_mesh, pyrender_body_mesh = load_meshes(paths, body_v, body_f)
+    pyrender_garm_mesh, pyrender_body_mesh = load_meshes(paths, body_v, body_f, fabric=fabric)
 
     for side in render_props['sides']:
         render(pyrender_garm_mesh, pyrender_body_mesh, side, paths, render_props)

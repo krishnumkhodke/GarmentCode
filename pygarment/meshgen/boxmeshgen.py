@@ -4,6 +4,7 @@
 """
 
 #Basic
+import json
 import igl
 import numpy as np
 import math
@@ -21,6 +22,7 @@ import pygarment.pattern.wrappers as wrappers
 from pygarment.pattern import rotation as rotation_tools
 import pygarment.pattern.utils as pat_utils
 import pygarment.meshgen.triangulation_utils as tri_utils
+from pygarment.meshgen import feature_mapping
 from pygarment.meshgen.sim_config import PathCofig
 from pygarment.meshgen.render.texture_utils import texture_mesh_islands, save_obj
 
@@ -60,6 +62,8 @@ class Panel:
         self.panel_name = panelName
         self.translation = np.asarray(panel['translation'])
         self.rotation = np.asarray(panel['rotation'])
+        self.features = panel.get('features', [])
+        self.surface_points = {}
         self.corner_vertices = np.asarray(panel['vertices'])
         self.panel_vertices = []
         self.panel_faces = []
@@ -329,9 +333,11 @@ class Panel:
             * keep_pts_f (list): Vertices inside the panel (without newly inserted boundary vertices)
             * f (list): Triangle faces of the panel
         """
-        points = self.panel_vertices
+        # Insert exact attachment points before refinement so each gets a particle.
+        points = self.panel_vertices.copy()
+        boundary = tri_utils.get_edge_vert_ids(self.edges)
+        edge_verts_ids = feature_mapping.insert_features(self, points, boundary)
         len_points = len(points)
-        edge_verts_ids = tri_utils.get_edge_vert_ids(self.edges)
 
 
         cdt_mesh = tri_utils.Mesh_2_Constrained_Delaunay_triangulation_2()
@@ -568,6 +574,7 @@ class BoxMesh(wrappers.VisPattern):
         self.panelNames = self.panel_order()
         self.vertices = []
         self.faces = []
+        self.face_panels = []
         self.orig_lens = {}
 
         self.verts_loc_glob = {}
@@ -576,6 +583,7 @@ class BoxMesh(wrappers.VisPattern):
         self.vertex_normals = []
         self.faces_with_texture = []
         self.vertex_texture = []
+        self.feature_anchors = {}
         self.vertex_labels = {}   # Additional vertex labels coming from panel edges' labels
 
     # SECTION -- Top level 
@@ -769,6 +777,10 @@ class BoxMesh(wrappers.VisPattern):
                 if i == n_stitch_edges - 1:
                     panel.n_stitches = len(panel.panel_vertices)# until now we only have stitch vertices in Panel.panel_vertices
 
+        # Internal seams need the sampled edges from every panel before meshing.
+        self.surface_links = feature_mapping.prepare_surface_seams(self)
+        for panelname in self.panelNames:
+            panel = self.panels[panelname]
             #Set panel norm
             panel.set_panel_norm()
             #Generate panel mesh and store them in panel.panel_vertices and panel.panel_faces
@@ -1421,6 +1433,8 @@ class BoxMesh(wrappers.VisPattern):
             #Order face vertices so that face norms are equal to the panel.panel_norm
             self._order_face_vertices(panel, v_3D)
 
+            if panel.features:
+                self.feature_anchors[panelname] = feature_mapping.map_features(self, panel)
             texture_offset = len(self.vertex_texture)
 
             for face in panel.panel_faces:
@@ -1436,6 +1450,8 @@ class BoxMesh(wrappers.VisPattern):
 
                 # Add face to self.faces
                 self.faces.append(f_glob_ids)
+                # A stitched vertex may belong to multiple panels, a triangle to one.
+                self.face_panels.append(panelname)
 
                 #Add texture
                 tex_id0, tex_id1, tex_id2 = face + texture_offset
@@ -1449,6 +1465,7 @@ class BoxMesh(wrappers.VisPattern):
             n_non_stitches_panel = len(panel.panel_vertices) - n_stitches_panel
             self.stitch_segmentation += [panel.panel_name] * n_non_stitches_panel
 
+        self.surface_pairs = feature_mapping.surface_pairs(self, self.surface_links)
         # NOTE: self.vertices now contains all mesh vertices
         # self.faces now contains all mesh faces
 
@@ -1613,8 +1630,24 @@ class BoxMesh(wrappers.VisPattern):
 
         self.save_box_mesh_obj(with_normals=with_v_norms, in_uv_config=uv_config)
         self.save_segmentation()
+        if (self.pattern.get('panel_fabrics') or self.pattern.get('ribbed_panels')
+                or self.pattern.get('fabric', {}).get('print_style') == 'fair isle'):
+            self.paths.g_face_panels.write_text(json.dumps(self.face_panels))
+        else:
+            self.paths.g_face_panels.unlink(missing_ok=True)
         self.save_orig_lens()
         self.save_vertex_labels()
+        if self.feature_anchors or self.surface_pairs:
+            data = {'anchors': self.feature_anchors, 'fastenings': self.pattern.get('fastenings', []),
+                    'surface_pairs': self.surface_pairs}
+            layers = [s for s in self.pattern.get('surface_seams', []) if 'layer' in s]
+            if layers:
+                data['layers'] = layers
+                if bindings := feature_mapping.split_layer_bindings(self, layers):
+                    data['layer_bindings'] = bindings
+            self.paths.g_features.write_text(json.dumps(data, indent=2))
+        else:
+            self.paths.g_features.unlink(missing_ok=True)
 
         # Copy yaml files
         if self.paths.in_design_params.exists():

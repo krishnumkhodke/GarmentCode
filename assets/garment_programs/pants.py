@@ -17,7 +17,7 @@ class PantPanel(pyg.Panel):
             dart_position,
             match_top_int_to=None,
             hipline_ext=1,
-            double_dart=False) -> None:
+            double_dart=False, gathered=False) -> None:
         """
             Basic pant panel with option to be fitted (with darts)
         """
@@ -41,7 +41,7 @@ class PantPanel(pyg.Panel):
         # We distribute w_diff among the side angle and a dart 
         hw_shift = np.tan(hip_side_incl) * hips_depth
         # Small difference
-        if hw_shift > w_diff:
+        if gathered or hw_shift > w_diff:
             hw_shift = w_diff
 
         # --- Edges definition ---
@@ -179,9 +179,21 @@ class PantPanel(pyg.Panel):
 class PantsHalf(BaseBottoms):
     def __init__(self, tag, body, design, rise=None) -> None:
         super().__init__(body, design, tag, rise=rise)
+        outfit = design
         design = design['pants']
         self.rise = design['rise']['v'] if rise is None else rise
         waist, hips_depth, waist_back = self.eval_rise(self.rise)
+
+        gathered = outfit.get('meta', {}).get('wb', {}).get('v') == 'WaistCuff'
+        if gathered:
+            # Draft the uncontracted opening. Sewing to the shorter cuff
+            # distributes fullness instead of taking it out in waist darts.
+            percent = outfit['waistband'].get('pants_gather_percent', {}).get('v', 135)
+            if not 110 <= percent <= 150:
+                raise ValueError('Pants gather must be between 110 and 150 percent')
+            cuff, back_fraction = bands.WaistCuff.dimensions(body, outfit, self.rise)
+            waist = cuff * percent / 100
+            waist_back = waist * back_fraction
 
         # NOTE: min value = full sum > leg curcumference
         # Max: pant leg falls flat from the back
@@ -208,6 +220,7 @@ class PantsHalf(BaseBottoms):
         self.front = PantPanel(
             f'pant_f_{tag}', body, design,
             length=length,
+            gathered=gathered,
             waist=(waist - waist_back) / 2,
             hips=(body['hips'] - body['hip_back_width']) / 2,
             hips_depth=hips_depth,
@@ -218,6 +231,7 @@ class PantsHalf(BaseBottoms):
         self.back = PantPanel(
             f'pant_b_{tag}', body, design,
             length=length,
+            gathered=gathered,
             waist=waist_back / 2,
             hips=body['hip_back_width'] / 2,
             hips_depth=hips_depth,

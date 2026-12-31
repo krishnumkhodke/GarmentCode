@@ -108,6 +108,25 @@ class StraightWB(BaseBand):
         )
 
 
+class WaistCuff(StraightWB):
+    """Stretch band with negative ease at its upper edge's wearing level."""
+
+    @staticmethod
+    def dimensions(body, design, rise):
+        params = design['waistband']
+        reduction = params.get('cuff_reduction_percent', {}).get('v', 5)
+        if not 0 <= reduction <= 12:
+            raise ValueError('Waist cuff reduction must be between 0 and 12 percent')
+        level = min(1., rise + params['width']['v'])
+        circumference = pyg.utils.lin_interpolation(body['hips'], body['waist'], level)
+        back = pyg.utils.lin_interpolation(body['hip_back_width'], body['waist_back_width'], level)
+        return circumference * (1 - reduction / 100), back / circumference
+
+    def define_panels(self):
+        self.top_width, self.top_back_fraction = self.dimensions(self.body, self.design, self.rise)
+        super().define_panels()
+
+
 class FittedWB(StraightWB):
     """Also known as Yoke: a waistband that ~follows the body curvature,
             and hence sits tight

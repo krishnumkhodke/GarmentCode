@@ -165,7 +165,7 @@ def run_sim(
         save_v_norms=False, store_usd=False, 
         optimize_storage=False,
         verbose=False,
-        *, render_stills=True, inspect_partial=False):
+        *, render_stills=True, inspect_partial=False, inner_layers=()):
     """Initialize and run the simulation
     !! Important !! 
         'store_usd' parameter slows down the simulation to CPU rates because of required CPU-GPU copies and file writes. Use only for debugging
@@ -175,8 +175,18 @@ def run_sim(
 
     start_time = time.time()
 
-    config = SimConfig(sim_props['config'])   # Why separate class at all? 
-    garment = Cloth(cloth_name, config, paths, caching=store_usd)
+    garment = Cloth(cloth_name, SimConfig(sim_props['config']), paths,
+                    caching=store_usd, inner_layers=inner_layers)
+
+    config = garment.config
+    if garment.fabric:
+        sim_props['stats'].setdefault('fabric', {})[cloth_name] = {
+            'recipe': garment.pattern['fabric'],
+            'material': config.props['material'],
+        }
+
+    if garment.panel_materials:
+        sim_props['stats'].setdefault('panel_materials', {})[cloth_name] = garment.panel_materials
 
     inspect_result = False
     try:
@@ -248,9 +258,13 @@ def run_sim(
 
     garment.save_frame(save_v_norms=save_v_norms) #saving after stats
 
+    if garment.layer_meshes:
+        sim_props['stats'].setdefault('layer_intersections', {})[cloth_name] = [
+            garment.count_body_intersections(shape) for shape in garment.layer_meshes]
+
     if render_stills:
         s_time = time.time()
-        render_images(paths, garment.v_body, garment.f_body, render_props['config'])
+        render_images(paths, garment.v_body, garment.f_body, render_props['config'], fabric=garment.fabric)
         render_image_time = time.time() - s_time
         render_props['stats']['render_time'][cloth_name] = render_image_time
         print(f"Rendering {cloth_name} took {render_image_time}s")

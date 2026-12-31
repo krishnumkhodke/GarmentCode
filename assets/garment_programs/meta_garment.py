@@ -1,3 +1,5 @@
+from dataclasses import asdict
+from pygarment.fabric import Fabric
 from assets.garment_programs.tee import *
 from assets.garment_programs.godet import *
 from assets.garment_programs.bodice import *
@@ -23,10 +25,15 @@ class MetaGarment(pyg.Component):
     for various dresses and jumpsuit styles and fit them to the body
     measurements
     """
-    def __init__(self, name, body, design) -> None:
+    def __init__(self, name, body, design, *, panel_fabrics=None) -> None:
+        """Optionally assign Fabric objects or partial recipes by exact panel name."""
         super().__init__(name)
         self.body = body
         self.design = design
+        self.fabric = Fabric.from_design(design)
+        self.panel_fabrics = dict(panel_fabrics or {})
+        if self.panel_fabrics and not self.fabric:
+            raise ValueError('Enable the base fabric before assigning panel fabrics')
 
         # Elements
         self.upper_name = design['meta']['upper']['v']
@@ -96,6 +103,22 @@ class MetaGarment(pyg.Component):
             # Set panel segmentation labels
             self.subs[-1].set_panel_label('leg', overwrite=False)
 
+
+    def assembly(self):
+        pattern = super().assembly()
+        recipes = {}
+        if self.fabric:
+            pattern.pattern['fabric'] = asdict(self.fabric)
+            recipes = self.fabric.for_panels(
+                pattern.pattern['panels'], self.design.get('panel_fabrics', {}), self.panel_fabrics)
+            if recipes:
+                pattern.pattern['panel_fabrics'] = {name: asdict(recipe) for name, recipe in recipes.items()}
+        if self.belt_name == 'WaistCuff':
+            # Preserve the legacy visual finish only on unassigned waist panels.
+            ribbed = [name for name in ('wb_front', 'wb_back') if name not in recipes]
+            if ribbed:
+                pattern.pattern['ribbed_panels'] = ribbed
+        return pattern
 
     def assert_total_length(self, tol=1):
         """Check the total length of components"""

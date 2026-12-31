@@ -28,9 +28,13 @@ sim:
       fabric_thickness: 0.1
       fabric_friction: 0.5
     options:
+      enable_collar_folds: true
       enable_particle_particle_collisions: false
       enable_triangle_particle_collisions: true
       enable_edge_edge_collisions: true
+      # Experimental local self-contact exclusions. See docs/closures.md.
+      filter_buttonhole_contacts: false
+      filter_surface_seam_contacts: false
       enable_body_collision_filters: true
       enable_global_collision_filter: true
 

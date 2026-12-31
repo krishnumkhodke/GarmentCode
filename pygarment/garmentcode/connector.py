@@ -148,6 +148,9 @@ class StitchingRule:
         if self.verbose and not self.isMatching():
             print(f'{self.__class__.__name__}::WARNING::Stitch sides do not match on assembly!!')
 
+        # A sibling panel may still be waiting for assembly. Its cached
+        # geometric_id defaults to zero. EdgeSequence.index uses identity
+        # and gives the same order as Panel.assembly even in that case.
         stitches = []
 
         for i, j in zip(range(len(self.int1.edges)), range(len(self.int2.edges))):
@@ -155,11 +158,11 @@ class StitchingRule:
                 {
                     'panel': self.int1.panel[i].name,  # corresponds to a name. 
                                             # Only one element of the first level is expected
-                    'edge': self.int1.edges[i].geometric_id
+                    'edge': self.int1.panel[i].edges.index(self.int1.edges[i])
                 },
                 {
                     'panel': self.int2.panel[j].name,
-                    'edge': self.int2.edges[j].geometric_id
+                    'edge': self.int2.panel[j].edges.index(self.int2.edges[j])
                 }
             ])
 
