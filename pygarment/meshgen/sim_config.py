@@ -1,4 +1,5 @@
-from pathlib import Path 
+from copy import copy
+from pathlib import Path
 import yaml
 from datetime import datetime
 
@@ -77,7 +78,9 @@ class PathCofig:
 
         self.g_box_mesh = self.out_el / f'{self.boxmesh_tag}_boxmesh.obj'
         self.g_box_mesh_compressed = self.out_el / f'{self.boxmesh_tag}_boxmesh.ply'
+        self.g_face_panels = self.out_el / f'{self.boxmesh_tag}_face_panels.json'
         self.g_mesh_segmentation = self.out_el / f'{self.boxmesh_tag}_sim_segmentation.txt'
+        self.g_features = self.out_el / f'{self.boxmesh_tag}_features.json'
         self.g_orig_edge_len = self.out_el / f'{self.boxmesh_tag}_orig_lens.pickle'
         self.g_vert_labels = self.out_el / f'{self.boxmesh_tag}_vertex_labels.yaml'
         self.g_texture_fabric = self.out_el / f'{self.boxmesh_tag}_texture_fabric.png'
@@ -132,7 +135,14 @@ class SimConfig:
         self.max_self_collisions = self.get_sim_props_value(sim_props, 'max_self_collisions', 0)
 
         
+        self.enable_collar_folds = sim_props_option.get('enable_collar_folds', True)
+        self.sleeve_articulation = float(sim_props_option.get('sleeve_articulation', 0.0))
+        if not 0.0 <= self.sleeve_articulation <= 1.0:
+            raise ValueError('sleeve_articulation must be between 0 and 1')
+
         # Self-collision prevention properties
+        self.filter_buttonhole_contacts = sim_props_option.get('filter_buttonhole_contacts', False)
+        self.filter_surface_seam_contacts = sim_props_option.get('filter_surface_seam_contacts', False)
         self.enable_particle_particle_collisions = self.get_sim_props_value(
             sim_props_option,
             'enable_particle_particle_collisions', False)
@@ -250,7 +260,7 @@ class SimConfig:
             sim_props_material,'spring_kd', 10.0)
 
         # Soft contact properties (contact between cloth and body)
-        self.soft_contact_margin = 0.2 
+        self.soft_contact_margin = self.get_sim_props_value(sim_props_option, 'soft_contact_margin', 0.2)
         self.soft_contact_ke = 1000.0 
         self.soft_contact_kd = 10.0 
         self.soft_contact_kf = 1000.0 
@@ -273,6 +283,19 @@ class SimConfig:
 
         # After the initialization
         self.update_min_steps()
+
+    def with_fabric(self, fabric):
+        # Each simulation gets a separate material, including outfit layers
+        # and dataset runs sharing the same base configuration.
+        material = fabric.material()
+        result = copy(self)
+        result.props = {**self.props, 'material': {**self.props['material'], **material}}
+        result.garment_density = material['fabric_density']
+        result.garment_radius = material['fabric_thickness']
+        result.soft_contact_mu = material['fabric_friction']
+        result.spring_ke = material['spring_ke']
+        result.garment_edge_ke = material['garment_edge_ke']
+        return result
 
     def update_min_steps(self):
         self.min_sim_steps = 0

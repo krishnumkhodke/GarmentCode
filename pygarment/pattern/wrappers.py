@@ -147,6 +147,40 @@ class VisPattern(core.ParametrizedPattern):
 
         return path, attributes, panel['translation'][-1] >= 0
 
+    def _draw_features(self, drawing, panel_name, path):
+        panel = self.pattern['panels'][panel_name]
+        if not panel.get('features') and not panel.get('internal_interfaces'):
+            return
+        # Recover the panel-to-SVG transform after layout, including the Y flip.
+        start, end = panel['edges'][0]['endpoints']
+        a, b = (complex(*panel['vertices'][i]).conjugate() for i in (start, end))
+        scale = (path[0].end - path[0].start) / (b - a)
+        for seam in panel.get('internal_interfaces', []):
+            points = [path[0].start + (complex(*p).conjugate() - a) * scale for p in seam]
+            drawing.add(drawing.polyline([(p.real, p.imag) for p in points], fill='none',
+                                         stroke='#452238', stroke_width=0.12, stroke_dasharray='0.5 0.4'))
+        for feature in panel.get('features', []):
+            point = complex(*feature['position']).conjugate()
+            center = path[0].start + (point - a) * scale
+            xy = (center.real, center.imag)
+            if feature['type'] == 'button':
+                size = feature['diameter']
+                attrs = {'stroke': '#332734', 'stroke_width': 0.1, 'fill': feature['color']}
+                if feature['shape'] == 'round':
+                    mark = drawing.circle(center=xy, r=size / 2, **attrs)
+                else:
+                    corner = (xy[0] - size / 2, xy[1] - size / 2)
+                    mark = drawing.rect(insert=corner, size=(size, size), **attrs)
+                    mark.rotate(float(np.angle(scale, deg=True)), center=xy)
+            else:
+                direction = 1 if feature['orientation'] == 'horizontal' else 1j
+                delta = direction * scale * (feature['length'] - feature['width']) / 2
+                mark = drawing.line(start=((center - delta).real, (center - delta).imag),
+                                    end=((center + delta).real, (center + delta).imag),
+                                    stroke='#392739', stroke_width=feature['width'],
+                                    stroke_linecap='round')
+            drawing.add(mark)
+
     def _add_panel_annotations(
             self, drawing, panel_name, path:svgpath.Path, with_text=True, view_ids=True):
         """ Adds a annotations for requested panel to the svg drawing with given offset and scaling
@@ -234,6 +268,15 @@ class VisPattern(core.ParametrizedPattern):
                     attributes_b.append(attr)
                     names_b.append(panel)
 
+        # Separate overlay pieces for the pattern preview only.
+        if not flat:
+            for names, paths in ((names_f, paths_front), (names_b, paths_back)):
+                x = max((p.bbox()[1] for p in paths), default=0)
+                for i, name in enumerate(names):
+                    if self.pattern['panels'][name].get('separate_preview'):
+                        paths[i] = paths[i].translated(complex(x + 2 - paths[i].bbox()[0], 0))
+                        x = paths[i].bbox()[1]
+
         # Shift back panels if both front and back exist
         if len(paths_front) > 0 and len(paths_back) > 0:
             front_max_x = max([path.bbox()[1] for path in paths_front]) 
@@ -278,6 +321,8 @@ class VisPattern(core.ParametrizedPattern):
 
         # text annotations
         panel_names = names_f + names_b
+        for panel_name, path in zip(panel_names, paths):
+            self._draw_features(dwg, panel_name, path)
         if with_text or view_ids:
             for i, panel in enumerate(panel_names):
                 if panel is not None:

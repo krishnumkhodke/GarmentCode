@@ -128,11 +128,12 @@ class NoPanelsCollar(pyg.Component):
 
 
 class Turtle(pyg.Component):
+    """Closed band, also used to draft the neck stand of a shirt collar."""
 
-    def __init__(self, tag, body, design) -> None:
+    def __init__(self, tag, body, design, *, height=None) -> None:
         super().__init__(f'Turtle_{tag}')
 
-        depth = design['collar']['component']['depth']['v']
+        depth = design['collar']['component']['depth']['v'] if height is None else height
 
         # --Projecting shapes--
         f_collar = CircleNeckHalf(
@@ -158,6 +159,7 @@ class Turtle(pyg.Component):
             f'{tag}_collar_back', length_b, depth).translate_by(
             [-length_b / 2, height_p, -10])
 
+        self.front.collar_role = self.back.collar_role = 'band'
         self.stitching_rules.append((
             self.front.interfaces['right'], 
             self.back.interfaces['right']
@@ -176,9 +178,62 @@ class Turtle(pyg.Component):
         return self.interfaces['back'].edges.length()
 
 
+class Mandarin(Turtle):
+    """Short upright band with an opening and sloped tips at center front."""
+
+    def __init__(self, tag, body, design):
+        stand = design['collar']['component'].get('stand_height', {}).get('v', 3.)
+        super().__init__(tag, body, design, height=stand)
+        self.name = f'Mandarin_{tag}'
+        # Leave the front ends free and shorten only the top edge.
+        del self.interfaces['front']
+        top = self.front.interfaces['top'].edges[0]
+        tip = max((top.start, top.end), key=lambda point: point[0])
+        tip[0] -= min(top.length() * .12, self.length() * .4)
+
+
+class ShirtCollar(Turtle):
+    """A stand with a separate pointed fall, open at center front."""
+
+    def __init__(self, tag, body, design):
+        params = design['collar']['component']
+        stand = params.get('stand_height', {}).get('v', 3.)
+        super().__init__(tag, body, design, height=stand)
+        self.front.collar_role = self.back.collar_role = 'stand'
+        self.name = f'ShirtCollar_{tag}'
+        depth = params['depth']['v']
+        front = self.front.interfaces['top'].edges.length()
+        back = self.back.interfaces['top'].edges.length()
+        height = body['height'] - body['head_l'] + stand
+
+        self.point = pyg.Panel(f'{tag}_collar_fall_front')
+        self.point.edges = pyg.EdgeSeqFactory.from_verts(
+            [0, 0], [0, depth], [front - min(.35 * depth, front / 3), depth * 1.3],
+            [front, 0], loop=True)
+        self.point.interfaces = {
+            'side': pyg.Interface(self.point, self.point.edges[0]),
+            'base': pyg.Interface(self.point, self.point.edges[-1]),
+        }
+        self.point.translate_by([-front, height, 18])
+        self.fall = StraightBandPanel(f'{tag}_collar_fall_back', back, depth)
+        # Widen the outer edge over the shoulder, keeping the sewn side
+        # the same length as the corresponding edge of the front leaf.
+        side = self.fall.interfaces['right'].edges[0]
+        corner = max((side.start, side.end), key=lambda point: point[1])
+        corner[0] -= .5 * depth
+        corner[1] -= (1 - np.sqrt(.75)) * depth
+        self.point.collar_role = self.fall.collar_role = 'fall'
+        self.fall.translate_by([-back / 2, height + depth, -17])
+        self.stitching_rules.append((self.front.interfaces['top'], self.point.interfaces['base']))
+        self.stitching_rules.append((self.back.interfaces['top'], self.fall.interfaces['bottom']))
+        self.stitching_rules.append((self.point.interfaces['side'], self.fall.interfaces['right']))
+        self.interfaces['back'] = pyg.Interface.from_multiple(
+            self.back.interfaces['left'], self.fall.interfaces['left'])
+
+
 class SimpleLapelPanel(pyg.Panel):
     """A panel for the front part of simple Lapel"""
-    def __init__(self, name, length, max_depth) -> None:
+    def __init__(self, name, length, max_depth, rounded=False) -> None:
         super().__init__(name)
 
         self.edges = pyg.EdgeSeqFactory.from_verts(
@@ -189,7 +244,8 @@ class SimpleLapelPanel(pyg.Panel):
             pyg.CurveEdge(
                 self.edges[-1].end, 
                 self.edges[0].start, 
-                [[0.7, 0.2]]
+                [[.1 * max_depth, -length], [0, -.82 * length]] if rounded else [[0.7, 0.2]],
+                relative=not rounded
             )
         )
 
@@ -200,12 +256,13 @@ class SimpleLapelPanel(pyg.Panel):
 
 
 class SimpleLapel(pyg.Component):
+    rounded = False
 
     def __init__(self, tag, body, design) -> None:
-        super().__init__(f'Turtle_{tag}')
+        super().__init__(f'{type(self).__name__}_{tag}')
 
         depth = design['collar']['component']['depth']['v']
-        standing = design['collar']['component']['lapel_standing']['v']
+        standing = not self.rounded and design['collar']['component']['lapel_standing']['v']
 
         # --Projecting shapes--
         # Any front one!
@@ -230,7 +287,7 @@ class SimpleLapel(pyg.Component):
         height_p = body['height'] - body['head_l'] + depth * 2
         
         self.front = SimpleLapelPanel(
-            f'{tag}_collar_front', length_f, depth).translate_by(
+            f'{tag}_collar_front', length_f, depth, rounded=self.rounded).translate_by(
             [-depth * 2, height_p, 35])  # TODOLOW This should be related with the bodice panels' placement
 
         if standing:
@@ -245,6 +302,8 @@ class SimpleLapel(pyg.Component):
             ).translate_by([-length_b, height_p, -10])
             self.back.rotate_by(R.from_euler('XYZ', [90, 45, 0], degrees=True))
 
+        self.front.collar_role = 'lapel'
+        self.back.collar_role = 'stand' if standing else 'lapel'
         if standing:
             self.back.interfaces['right'].set_right_wrong(True)
 
@@ -264,6 +323,12 @@ class SimpleLapel(pyg.Component):
 
     def length(self):
         return self.interfaces['back'].edges.length()
+
+
+class PeterPan(SimpleLapel):
+    """Flat back and two rounded front leaves."""
+    rounded = True
+
 
 class HoodPanel(pyg.Panel):
     """A panel for the side of the hood"""
@@ -358,6 +423,7 @@ class Hood2Panels(pyg.Component):
             depth=width / 2 * design['collar']['component']['hood_depth']['v']
         ).translate_by(
             [0, body['height'] - body['head_l'] + 10, 0])
+        self.panel.collar_role = 'hood'
 
         self.interfaces.update({
             #'front': NOTE: no front interface here

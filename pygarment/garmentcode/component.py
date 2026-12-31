@@ -14,6 +14,8 @@ class Component(BaseComponent):
     def __init__(self, name) -> None:
         super().__init__(name)
 
+        self.surface_seams = []
+        self.fastening_rules = []
         self.subs = []  # list of generative subcomponents
 
     def set_panel_label(self, label: str, overwrite=True):
@@ -100,6 +102,9 @@ class Component(BaseComponent):
         for sub in subs:
             sub_raw = sub.assembly().pattern
 
+            duplicate = spattern.pattern['panels'].keys() & sub_raw['panels'].keys()
+            if duplicate:
+                raise ValueError(f'Duplicate panel names in {self.name}: {sorted(duplicate)}')
             # simple merge of panels
             spattern.pattern['panels'] = {**spattern.pattern['panels'],
                                           **sub_raw['panels']}
@@ -107,6 +112,17 @@ class Component(BaseComponent):
             # of stitches
             spattern.pattern['stitches'] += sub_raw['stitches']
 
+            if sub_raw.get('surface_seams'):
+                spattern.pattern.setdefault('surface_seams', []).extend(sub_raw['surface_seams'])
+            if sub_raw.get('fastenings'):
+                spattern.pattern.setdefault('fastenings', []).extend(sub_raw['fastenings'])
+
+        if self.surface_seams:
+            spattern.pattern.setdefault('surface_seams', []).extend(
+                seam.assembly() for seam in self.surface_seams)
+        if self.fastening_rules:
+            spattern.pattern.setdefault('fastenings', []).extend(
+                rule.assembly() for rule in self.fastening_rules)
         spattern.pattern['stitches'] += self.stitching_rules.assembly()
         return spattern   
 

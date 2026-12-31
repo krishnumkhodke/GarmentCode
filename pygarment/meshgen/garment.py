@@ -15,15 +15,24 @@ from warp.sim.integrator_xpbd import replace_mesh_points
 # Custom
 from pygarment.meshgen.sim_config import PathCofig, SimConfig
 from pygarment.pattern.core import BasicPattern
+from pygarment.fabric import Fabric
+from pygarment.meshgen.panel_physics import apply_panel_physics, resolve_panel_materials
+from pygarment.meshgen.collar_folds import apply_collar_folds, CollarDressing, turnover_faces, fall_anchors
 
 class Cloth:
     def __init__(self, 
                  name, config: SimConfig, paths: PathCofig, 
-                 caching=False):
+                 caching=False, *, inner_layers=()):
 
+        self.inner_layers = tuple(inner_layers)
         self.caching = caching   # Saves intermediate frames, extra logs, etc.
         self.paths = paths
         self.name = name
+        self.pattern = BasicPattern(paths.g_specs).pattern
+        self.fabric = Fabric(**self.pattern['fabric']) if 'fabric' in self.pattern else None
+        self.panel_materials = resolve_panel_materials(self.pattern)
+        if self.fabric:
+            config = config.with_fabric(self.fabric)
         self.config = config
 
         self.sim_fps = config.sim_fps
@@ -155,6 +164,67 @@ class Cloth:
             spring_kd=config.spring_kd,
         )
 
+        pattern = self.pattern
+        if self.fabric or self.panel_materials:
+            face_panels = None
+            if self.panel_materials:
+                if not self.paths.g_face_panels.is_file():
+                    raise ValueError('Panel materials need a face map. Regenerate the BoxMesh.')
+                face_panels = self.read_json(self.paths.g_face_panels)
+                if not isinstance(face_panels, list) or any(
+                        name not in pattern['panels'] for name in face_panels):
+                    raise ValueError('Invalid panel names in the BoxMesh face map')
+            apply_panel_physics(builder, cloth_faces, face_panels, self.panel_materials, config)
+
+        self.collar_dressing = None
+        self.turnover_faces = set()
+        if config.enable_collar_folds:
+            with self.paths.g_mesh_segmentation.open() as rows:
+                segmentation = rows.readlines()
+                stitches = pattern.get('stitches', [])
+                ids, flat = apply_collar_folds(
+                    builder, stitches, segmentation, pattern['panels'], config.resolution_scale)
+                self.turnover_faces = turnover_faces(
+                    stitches, pattern['panels'], segmentation, cloth_faces)
+                if ids:
+                    anchors = fall_anchors(builder, stitches, segmentation, pattern['panels'], ids)
+                    self.collar_dressing = CollarDressing(ids, self.device, flat, anchors)
+
+        # Opt-in pattern ease is separate from posing. Apply only to fabric
+        # springs, before adding any fasteners or internal attachment springs.
+        self.articulated_springs = 0
+        arm_path = self.body_path.with_suffix('.arm_landmarks.json')
+        if config.sleeve_articulation and arm_path.is_file():
+            from pygarment.meshgen.sleeve_articulation import apply_sleeve_articulation
+            self.articulated_springs = apply_sleeve_articulation(
+                builder, self.paths.g_box_mesh, pattern['panels'], cloth_seg_dict,
+                self.read_json(arm_path), strength=config.sleeve_articulation, scale=self.b_scale)
+
+        self.pocket_layers = None
+        self.local_contacts = None
+        self.sliding_closures = None
+        if self.paths.g_features.exists():
+            from pygarment.meshgen.fasteners import add_closure_springs, SlidingClosures
+            features = self.read_json(self.paths.g_features)
+            contacts = features
+            if features.get('layers'):
+                from pygarment.meshgen.pocket_layers import PocketLayers
+                self.pocket_layers = PocketLayers(
+                    features, cloth_vertices, cloth_faces, cloth_seg_dict,
+                    self.device, config.garment_radius)
+                # Only replace springs for explicitly layered attachments.
+                features = dict(features, surface_pairs=self.pocket_layers.remaining_pairs)
+                if not config.filter_surface_seam_contacts:
+                    contacts = dict(contacts, surface_pairs=self.pocket_layers.sewn_pairs)
+            if config.filter_buttonhole_contacts or config.filter_surface_seam_contacts or self.pocket_layers:
+                from pygarment.meshgen.contact_filter import LocalContactFilter
+                self.local_contacts = LocalContactFilter(
+                    contacts, len(cloth_vertices), cloth_faces, self.device,
+                    buttonholes=config.filter_buttonhole_contacts,
+                    surface_seams=config.filter_surface_seam_contacts or self.pocket_layers is not None)
+            add_closure_springs(builder, features, config)
+            self.sliding_closures = SlidingClosures(features, self.device)
+
         # Set initial positions after Warp records the original seam and cloth lengths.
         positioned = self._position_sleeves(cloth_vertices, cloth_faces, cloth_seg_dict)
         positioned, self.waist_aligned = self._position_waist(
@@ -194,7 +264,7 @@ class Cloth:
                         cloth_seg_dict, cloth_vertices, cloth_indices, wp.transform(cloth_pos, cloth_rot), 
                         body_seg, body_vertices, body_indices, wp.transform(body_pos, body_rot), 
                         device=self.device,
-                        panel_init_labels=self._load_panel_labels(),
+                        panel_init_labels=self._load_panel_labels(pattern),
                         strategy='closest', 
                         merge_two_legs=True,
                         smpl_body=self.paths.use_smpl_seg
@@ -237,6 +307,18 @@ class Cloth:
             model_particle_filter_ids = particle_filter,
         )
         
+        # Already draped OBJs are in simulation coordinates (cm), including
+        # the body shift. Keep their meshes alive for Warp graph replay.
+        self.layer_meshes = {}
+        for path in self.inner_layers:
+            points, indices, _ = self.load_obj(path)
+            collider = wp.sim.Mesh(points, indices)
+            shape = builder.add_shape_mesh(
+                body=-1, mesh=collider, pos=body_pos, rot=body_rot,
+                thickness=2 * config.garment_radius, mu=config.body_friction,
+                model_particle_filter_ids=[-1] * len(cloth_vertices))
+            self.layer_meshes[shape] = collider
+
         # ----- Attachment constraint -------
 
         if config.enable_attachment_constraint:
@@ -268,50 +350,93 @@ class Cloth:
             ]
         )  
 
+        if self.collar_dressing is not None:
+            config.min_sim_steps = max(config.min_sim_steps, self.collar_dressing.release + 5)
+
         # ------- Finalize --------------
         self.model: wp.sim.Model = builder.finalize(device = self.device) #data is transferred to warp tensors, object used in simulation
 
     def _position_sleeves(self, vertices, faces, segmentation):
-        """Bend the initial sleeve and cuff positions along the body's forearm."""
-        landmarks_path = self.body_path.with_suffix('.arm_landmarks.json')
-        if not landmarks_path.is_file():
+        """Bend long sleeves around the elbow after rest lengths are recorded."""
+        path = self.body_path.with_suffix('.arm_landmarks.json')
+        if not path.is_file():
             return vertices
 
-        landmarks = self.read_json(landmarks_path)
+        faces = np.asarray(faces, dtype=np.int64)
         positioned = vertices.copy()
-        panel_faces = np.asarray(faces)
-        for side, joints in landmarks.items():
+        shoulder_clearance = np.zeros(len(vertices))
+        for side, joints in self.read_json(path).items():
             sleeve = np.zeros(len(vertices), dtype=bool)
             other = np.zeros_like(sleeve)
             for panel, indices in segmentation.items():
-                if panel == 'stitch':
-                    continue
-                if panel.startswith((f'{side}_sleeve_', f'sl_{side}_')):
-                    sleeve[indices] = True
-                else:
-                    other[indices] = True
+                if panel != 'stitch':
+                    mask = sleeve if panel.startswith((f'{side}_sleeve_', f'sl_{side}_')) else other
+                    mask[indices] = True
+            if not sleeve.any():
+                continue
+            sleeve[faces[sleeve[faces].any(axis=1)]] = True
+            sleeve[faces[other[faces].any(axis=1)]] = False
             if not sleeve.any():
                 continue
 
-            # Include the seams shared by sleeve and cuff panels. Keep the
-            # armhole seam fixed where it is also incident to the torso.
-            sleeve[panel_faces[sleeve[panel_faces].any(axis=1)]] = True
-            sleeve[panel_faces[other[panel_faces].any(axis=1)]] = False
-
-            shoulder, elbow, wrist = np.asarray(joints) * self.b_scale
-            elbow[1] += self.shift_y
-            shoulder[1] += self.shift_y
-            wrist[1] += self.shift_y
-            upper = elbow[:2] - shoulder[:2]
-            upper /= np.linalg.norm(upper)
+            landmarks = np.asarray(joints, dtype=float) * self.b_scale
+            landmarks[:, 1] += self.shift_y
+            shoulder, elbow, wrist = landmarks
+            axis = elbow - shoulder
+            axis[2] = 0  # The flat sleeve is drafted in the XY plane.
             forearm = wrist - elbow
-            reach = forearm[:2] @ upper
-            progress = np.clip(((vertices[sleeve, :2] - elbow[:2]) @ upper) / reach, 0, 1)
-            # Lift the cuff by part of the planar shortening of the bent arm.
-            lift = (np.linalg.norm(forearm) - reach) * abs(upper[1]) / 2
-            positioned[sleeve, 1] += progress * lift
-            positioned[sleeve, 2] += progress * forearm[2]
+            length = np.linalg.norm(axis)
+            reach = np.linalg.norm(forearm)
+            if min(length, reach) < 1e-6:
+                continue
+            axis /= length
+            forearm /= reach
+            local = vertices[sleeve] - elbow
+            station = local @ axis
+            normal = forearm - axis * (forearm @ axis)
+            if station.max() <= 0 or np.linalg.norm(normal) < 1e-6:
+                continue
 
+            normal /= np.linalg.norm(normal)
+            turn = np.arccos(np.clip(forearm @ axis, -1, 1))
+            span = .44 * length
+            radius = 2 * span / turn
+            depth = local @ normal
+
+            # Replace a section of the flat axis by a circular arc. Beyond the
+            # arc, cross sections follow the forearm tangent all the way out.
+            angle = turn * np.clip((station + span) / (2 * span), 0, 1)
+            tail = np.maximum(station - span, 0)
+            # The inflated box faces can be wider than the radius of the bend.
+            # Reduce that depth gradually, leaving the upper arm seam fixed.
+            scale = min(.57, .85 * radius / max(1e-6, depth.max()))
+            offset = depth * (1 - (1 - scale) * np.clip((station + 2 * span) / span, 0, 1))
+            along = np.minimum(station, -span) + (radius - offset) * np.sin(angle) + tail * np.cos(angle)
+            outward = radius * (1 - np.cos(angle)) + offset * np.cos(angle) + tail * np.sin(angle)
+            positioned[sleeve] += (along - station)[:, None] * axis + (outward - depth)[:, None] * normal
+
+            # Center the distal opening, ignoring buttonholes and torso edges.
+            cuffs = [ids for ids in igl.boundary_loop_all(faces)
+                     if sleeve[ids].all() and (vertices[ids].mean(axis=0) - elbow) @ axis > span]
+            if cuffs:
+                ids = max(cuffs, key=lambda ids: np.ptp(vertices[ids], axis=0).sum())
+                center = positioned[ids].mean(axis=0) - elbow
+                correction = forearm * (center @ forearm) - center
+                line = vertices[ids].mean(axis=0) - elbow
+                line[2] = 0
+                fraction = (local @ line) / (line @ line)
+                weight = np.clip((fraction + .45) / 1.3, 0, 1)
+                lateral = np.abs(vertices[sleeve, 0] - shoulder[0])
+                weight *= np.clip((lateral / length - .16) / .55, 0, 1)
+                positioned[sleeve] += weight[:, None] * correction
+
+            # Layered coats need extra initial clearance over the inner shoulder.
+            # Use the landmark height and upper arm length, independent of scale.
+            if self.inner_layers:
+                height = (vertices[:, 1] - shoulder[1]) / length
+                lift = .106 * length * np.clip((height + .27) / .47, 0, 1)
+                shoulder_clearance = np.maximum(shoulder_clearance, lift)
+        positioned[:, 1] += shoulder_clearance
         return positioned
 
     def _position_waist(self, vertices, faces, segmentation):
@@ -421,11 +546,11 @@ class Cloth:
                   'are not present. Attachment is turned off'
                 )
 
-    def _load_panel_labels(self):
-        pattern = BasicPattern(self.paths.g_specs)
+    @staticmethod
+    def _load_panel_labels(pattern):
 
         labels = {}
-        for name, panel in pattern.pattern['panels'].items():
+        for name, panel in pattern['panels'].items():
             labels[name] = panel['label'] if 'label' in panel else ''
 
         return labels     
@@ -439,14 +564,21 @@ class Cloth:
         """Basic scheme for simulating a frame update"""
         
         wp.sim.collide(self.model, self.state_0, self.sim_dt * self.sim_substeps)  # Generates contact points for the particles and rigid bodies
-        # in the model, to be used in the contact dynamics kernel of the integrator
-        # launches kernels
+        # Warp resets these flags at every collide call. Filter before XPBD substeps.
+        if self.local_contacts is not None:
+            self.local_contacts.apply(self.model)
 
         for s in range(self.sim_substeps):
+            if self.collar_dressing is not None:
+                self.collar_dressing.apply(self.state_0)
             self.state_0.clear_forces()  # set particle and body forces to 0s
             self.integrator.simulate(self.model, self.state_0, self.state_1,
                                      self.sim_dt)  # calculate semi-implicit Euler step
             # launches kernels and calculates new particle (and body) positions and velocities
+            if self.pocket_layers:
+                self.pocket_layers.apply(self.state_1)
+            if self.sliding_closures:
+                self.sliding_closures.apply(self.state_1, 2 * self.config.garment_radius)
             # swap states
             (self.state_0, self.state_1) = (self.state_1, self.state_0)  # swap prev, new state
 
@@ -461,6 +593,8 @@ class Cloth:
 
     def update(self, frame):
         with wp.ScopedTimer("simulate", print=False, active=True):
+            if self.collar_dressing is not None:
+                self.collar_dressing.update(frame, self.sim_dt)
             if self.model.enable_particle_particle_collisions:
                 # FIXME: Produces cuda errors when activated together with "enable_cloth_reference_drag"
                 # Reason is unknown. Or not?
@@ -488,6 +622,9 @@ class Cloth:
             # Update vertices of last frame
             self.last_verts = self.current_verts
             self.current_verts = self._snapshot_positions()
+            if self.pocket_layers and self.last_verts is not None:
+                self.pocket_layers.record_motion(
+                    self.current_verts, self.last_verts, self.config.static_threshold)
             
     def update_smooth_body_shape(self):
         body_vertices = self.body_smoothing_vertices_list.pop()
@@ -572,7 +709,9 @@ class Cloth:
 
     def calc_vertex_norms(self):
         vertex_normals = np.zeros((len(self.v_cloth_init), 4))
-        for face in self.f_cloth:
+        for index, face in enumerate(self.f_cloth):
+            if index in self.turnover_faces:
+                face = face[::-1]
             v0, v1, v2 = np.array(self.current_verts)[face]
             face_norm = list(self.calc_norm(v0, v1, v2))
             temp_update = face_norm + [1]
@@ -604,11 +743,18 @@ class Cloth:
         with open(self.paths.g_sim, 'w') as obj_file:
             v_idx = 0
             vn_idx = 0
+            face_idx = 0
             for line in lines:
                 if line.startswith('v '):
                     new_vertex = v_cloth_sim[v_idx]
                     obj_file.write(f'v {new_vertex[0]} {new_vertex[1]} {new_vertex[2]}\n')
                     v_idx += 1
+                elif line.startswith('f '):
+                    if face_idx in self.turnover_faces:
+                        # Reverse complete v/vt/vn references to preserve UVs.
+                        line = 'f ' + ' '.join(line.split()[:0:-1]) + '\n'
+                    obj_file.write(line)
+                    face_idx += 1
                 elif line.startswith('vn '):
                     if save_v_norms:
                         new_vertex = vertex_normals[vn_idx]
@@ -639,6 +785,9 @@ class Cloth:
         non_static_len = len(
             diff_L1[diff_L1 > threshold])  # compare vertex-wise to allow accurate control over outliers
 
+        if self.pocket_layers and not self.pocket_layers.settled(non_static_percent):
+            return False, non_static_len
+
         if non_static_len == 0 or (non_static_len < len(curr_verts_arr) * 0.01 * non_static_percent):
             print('\nStatic with {} non-static vertices out of {}'.format(non_static_len, len(curr_verts_arr)))
             # Store last frame
@@ -667,7 +816,7 @@ class Cloth:
         else: 
             return 0
 
-    def count_body_intersections(self):
+    def count_body_intersections(self, shape_index=0):
         model = self.model
 
         if model.particle_count:
@@ -679,7 +828,7 @@ class Cloth:
                     model.spring_indices,
                     model.particle_shape.id,
                     model.shape_geo,
-                    self.body_shape_index
+                    shape_index
                 ],
                 outputs=[
                     model.body_cloth_intersection_count

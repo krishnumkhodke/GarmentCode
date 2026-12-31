@@ -2,12 +2,16 @@ from copy import deepcopy
 import numpy as np
 
 import pygarment as pyg
+from pygarment.fabric import Fabric
 
 
 from assets.garment_programs.base_classes import BaseBodicePanel
 from assets.garment_programs import sleeves
 from assets.garment_programs import collars
 from assets.garment_programs import tee
+from assets.garment_programs.plackets import ButtonPlacket, PlacketError
+from assets.garment_programs.pockets import PatchPocket
+from assets.garment_programs.epaulettes import Epaulette
 from scipy.spatial.transform import Rotation as R
 
 class BodiceFrontHalf(BaseBodicePanel):
@@ -202,7 +206,8 @@ class BodiceHalf(pyg.Component):
         self.collar_comp = None
         self.eval_dep_params(body, design)
 
-        if design['shirt']['strapless']['v'] and fitted:  # NOTE: Strapless design only for fitted tops
+        self.has_shoulder_seam = not (design['shirt']['strapless']['v'] and fitted)
+        if not self.has_shoulder_seam:  # NOTE: Strapless design only for fitted tops
             self.make_strapless(body, design)
         else:
             # Sleeves and collars 
@@ -433,6 +438,14 @@ class Shirt(pyg.Component):
         super().__init__(name_with_params)
 
         design = self.eval_dep_params(design)
+        fabric = Fabric.from_design(design)
+        if not fitted and fabric and fabric.width_scale != 1:
+            # Redraft both halves before projecting sleeves and necklines.
+            # Keep the original design unchanged for editing and reassembly.
+            design = deepcopy(design)
+            design['shirt']['width']['v'] *= fabric.width_scale
+            if design['left']['enable_asym']['v']:
+                design['left']['shirt']['width']['v'] *= fabric.width_scale
 
         self.right = BodiceHalf(f'right', body, design, fitted=fitted)
         self.left = BodiceHalf(
@@ -440,7 +453,12 @@ class Shirt(pyg.Component):
             design['left'] if design['left']['enable_asym']['v'] else design, 
             fitted=fitted).mirror()
 
-        if design['shirt'].get('open_front', {}).get('v', False):
+        buttons = design.get('buttons', {})
+        if buttons.get('enabled', {}).get('v', False):
+            self.placket = ButtonPlacket(self.right.interfaces['front_in'],
+                                         self.left.interfaces['front_in'], buttons,
+                                         name='front_placket')
+        elif design['shirt'].get('open_front', {}).get('v', False):
             # Give the unsewn edges some clearance in the initial box mesh.
             self.right.ftorso.translate_by([-1.5, 0, 0])
             self.left.ftorso.translate_by([1.5, 0, 0])
@@ -449,6 +467,34 @@ class Shirt(pyg.Component):
                                          self.left.interfaces['front_in']))
         self.stitching_rules.append((self.right.interfaces['back_in'],
                                      self.left.interfaces['back_in']))
+
+        tabs = design.get('epaulettes', {})
+        if tabs.get('enabled', {}).get('v', False):
+            placement = tabs.get('side', {}).get('v', 'both')
+            if placement not in ('left', 'right', 'both'):
+                raise PlacketError('Choose left, right or both shoulders')
+            for side in ('left', 'right'):
+                if placement in (side, 'both'):
+                    half = getattr(self, side)
+                    if not half.has_shoulder_seam:
+                        raise PlacketError('Epaulettes require a shoulder seam')
+                    self.subs.append(Epaulette(side, half, tabs))
+
+        pocket = design.get('pocket', {})
+        if pocket.get('enabled', {}).get('v', False):
+            placement = pocket.get('side', {}).get('v', 'left')
+            if placement not in ('left', 'right', 'both'):
+                raise ValueError('Choose left, right or both pockets')
+            for side, half in [('left', self.left), ('right', self.right)]:
+                if placement not in (side, 'both'):
+                    continue
+                edge = half.ftorso.interfaces['inside'].edges[0]
+                center, neck = max((edge.start, edge.end), key=lambda point: point[1])
+                inset = pocket.get('inset', {}).get('v', 5)
+                width = pocket.get('width', {}).get('v', 8)
+                x = center + inset if side == 'left' else center - inset - width
+                y = neck - pocket.get('drop', {}).get('v', 3)
+                self.subs.append(PatchPocket(f'{side}_chest', half.ftorso, (x, y), pocket))
 
         # Adjust interface ordering for correct connectivity
         self.interfaces = {   # Bottom connection

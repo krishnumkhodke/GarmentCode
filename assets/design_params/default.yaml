@@ -13,6 +13,7 @@ design:
       range:
       - StraightWB
       - FittedWB
+      - WaistCuff
       - null
       type: select_null
       default_prob: 0.5
@@ -30,7 +31,35 @@ design:
       - null
       type: select_null
       default_prob: 0.3
+  fabric:
+    enabled: {v: false, type: bool, range: [true, false], default_prob: 1.0}
+    fiber: {v: cotton, type: select, range: [cotton, silk, linen, wool, polyester, leather], default_prob: 1.0}
+    blend_fiber: {v: polyester, type: select, range: [cotton, silk, linen, wool, polyester, leather], default_prob: 1.0}
+    blend_percent: {v: 0, type: int, range: [0, 100], default_prob: 1.0}
+    construction: {v: woven, type: select, range: [woven, jersey, rib knit], default_prob: 1.0}
+    adjust_cut: {v: true, type: bool, range: [true, false], default_prob: 1.0}
+    surface_detail: {v: true, type: bool, range: [true, false], default_prob: 1.0}
+    stitch_scale: {v: 100, type: int, range: [50, 200], default_prob: 1.0}
+    base_color: {v: '', type: color, range: [], default_prob: 1.0}
+    accent_color: {v: '#fff3d6', type: color, range: [], default_prob: 1.0}
+    print_style: {v: solid, type: select, range: [solid, horizontal stripes, vertical stripes, diagonal stripes, gingham, plaid, polka dots, chevron, flowers, fair isle], default_prob: 1.0}
+    repeat_cm: {v: 6, type: int, range: [2, 16], default_prob: 1.0}
+  panel_fabrics:
+    waist:
+      enabled: {v: false, type: bool, range: [true, false], default_prob: 1.0}
+      fiber: {v: cotton, type: select, range: [cotton, silk, linen, wool, polyester, leather], default_prob: 1.0}
+      blend_fiber: {v: polyester, type: select, range: [cotton, silk, linen, wool, polyester, leather], default_prob: 1.0}
+      blend_percent: {v: 0, type: int, range: [0, 100], default_prob: 1.0}
+      construction: {v: rib knit, type: select, range: [woven, jersey, rib knit], default_prob: 1.0}
+    ankles:
+      enabled: {v: false, type: bool, range: [true, false], default_prob: 1.0}
+      fiber: {v: cotton, type: select, range: [cotton, silk, linen, wool, polyester, leather], default_prob: 1.0}
+      blend_fiber: {v: polyester, type: select, range: [cotton, silk, linen, wool, polyester, leather], default_prob: 1.0}
+      blend_percent: {v: 0, type: int, range: [0, 100], default_prob: 1.0}
+      construction: {v: rib knit, type: select, range: [woven, jersey, rib knit], default_prob: 1.0}
   waistband:
+    cuff_reduction_percent: {v: 5, type: int, range: [0, 12], default_prob: 1.0}
+    pants_gather_percent: {v: 135, type: int, range: [110, 150], default_prob: 1.0}
     waist:
       v: 1.0
       range:
@@ -81,6 +110,53 @@ design:
       - 1.6
       type: float
       default_prob: 0.4
+  buttons:
+    enabled: {v: false, type: bool, range: [true, false], default_prob: 1.0}
+    count: {v: 6, type: int, range: [1, 20], default_prob: 1.0}
+    width: {v: 3.0, type: float, range: [1.5, 8.0], default_prob: 1.0}
+    top_margin: {v: 3.0, type: float, range: [0.5, 15], default_prob: 1.0}
+    bottom_margin: {v: 3.0, type: float, range: [0.5, 15], default_prob: 1.0}
+    button_side: {v: right, type: select, range: [right, left], default_prob: 1.0}
+    diameter: {v: 1.2, type: float, range: [0.5, 4], default_prob: 1.0}
+    thickness: {v: 0.25, type: float, range: [0.1, 1], default_prob: 1.0}
+    shape: {v: round, type: select, range: [round, square], default_prob: 1.0}
+    color: {v: ivory, type: select, range: [ivory, black, brown], default_prob: 1.0}
+    orientation: {v: vertical, type: select, range: [vertical, horizontal], default_prob: 1.0}
+    hole_length: {v: 1.6, type: float, range: [0.6, 5], default_prob: 1.0}
+    hole_width: {v: 0.15, type: float, range: [0.05, 0.5], default_prob: 1.0}
+    fastened: {v: true, type: bool, range: [true, false], default_prob: 1.0}
+    open_top: {v: 0, type: int, range: [0, 20], default_prob: 1.0}
+  epaulettes:
+    enabled: {v: false, type: bool, range: [true, false], default_prob: 1.0}
+    side: {v: both, type: select, range: [both, left, right], default_prob: 1.0}
+    tip: {v: pointed, type: select, range: [pointed, rectangular], default_prob: 1.0}
+    width: {v: 3.2, type: float, range: [2.2, 5], default_prob: 1.0}
+    arm_inset: {v: 0.8, type: float, range: [0.5, 2], default_prob: 1.0}
+    neck_clearance: {v: 1.8, type: float, range: [1, 4], default_prob: 1.0}
+    diameter: {v: 1.3, type: float, range: [0.6, 2], default_prob: 1.0}
+    thickness: {v: 0.25, type: float, range: [0.1, 0.6], default_prob: 1.0}
+    shape: {v: round, type: select, range: [round, square], default_prob: 1.0}
+    color: {v: ivory, type: select, range: [ivory, black, brown], default_prob: 1.0}
+    orientation: {v: vertical, type: select, range: [vertical, horizontal], default_prob: 1.0}
+    hole_length: {v: 1.6, type: float, range: [1, 3], default_prob: 1.0}
+    hole_width: {v: 0.15, type: float, range: [0.05, 0.5], default_prob: 1.0}
+  pocket:
+    enabled: {v: false, type: bool, range: [true, false], default_prob: 1.0}
+    side: {v: left, type: select, range: [left, right, both], default_prob: 1.0}
+    width: {v: 8.0, type: float, range: [4, 18], default_prob: 1.0}
+    height: {v: 9.0, type: float, range: [4, 20], default_prob: 1.0}
+    inset: {v: 5.0, type: float, range: [1, 15], default_prob: 1.0}
+    drop: {v: 3.0, type: float, range: [1, 20], default_prob: 1.0}
+    flap_depth: {v: 4.0, type: float, range: [2, 10], default_prob: 1.0}
+    button: {v: true, type: bool, range: [true, false], default_prob: 1.0}
+    diameter: {v: 1.2, type: float, range: [0.5, 4], default_prob: 1.0}
+    thickness: {v: 0.25, type: float, range: [0.1, 1], default_prob: 1.0}
+    shape: {v: round, type: select, range: [round, square], default_prob: 1.0}
+    color: {v: ivory, type: select, range: [ivory, black, brown], default_prob: 1.0}
+    orientation: {v: vertical, type: select, range: [vertical, horizontal], default_prob: 1.0}
+    hole_length: {v: 1.6, type: float, range: [0.6, 5], default_prob: 1.0}
+    hole_width: {v: 0.15, type: float, range: [0.05, 0.5], default_prob: 1.0}
+    fastened: {v: true, type: bool, range: [true, false], default_prob: 1.0}
   collar:
     f_collar:
       v: CircleNeckHalf
@@ -187,6 +263,9 @@ design:
         range:
         - Turtle
         - SimpleLapel
+        - ShirtCollar
+        - Mandarin
+        - PeterPan
         - Hood2Panels
         - null
         type: select_null
@@ -197,6 +276,11 @@ design:
         - 2
         - 8
         type: int
+      stand_height:
+        v: 3.0
+        range: [2, 5]
+        type: float
+        default_prob: 0.8
       lapel_standing:
         v: false
         range:

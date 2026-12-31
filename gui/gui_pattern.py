@@ -1,3 +1,4 @@
+from copy import deepcopy
 from pathlib import Path
 import sys
 import yaml
@@ -37,6 +38,8 @@ class GUIPattern:
         self.pattern_preview = None
         self.saved_garment_archive = ''
         self.saved_garment_folder = ''
+        self.inner_designs = []
+        self.outfit_folder = None
         self.paths_3d = None
         self.draped_pattern = None
         self.drape_status = ""
@@ -89,6 +92,11 @@ class GUIPattern:
         self.design_sampler.load(path)
 
     def set_new_design(self, design):
+        # Legacy presets omit optional sections. Reset them before merging.
+        defaults = self.design_sampler.default()
+        for section in ('buttons', 'pocket', 'epaulettes', 'fabric', 'panel_fabrics', 'waistband'):
+            if section in defaults:
+                self._nested_sync(defaults[section], self.design_params[section])
         self._nested_sync(design, self.design_params)
 
     def set_new_body_params(self, body_params):
@@ -166,7 +174,19 @@ class GUIPattern:
             self.saved_garment_archive.unlink()
             self.saved_garment_archive = ''
 
+    def add_inner_layer(self):
+        self.inner_designs.append(deepcopy(self.design_params))
+        self.clear_3d()
+
+    def remove_inner_layer(self):
+        if self.inner_designs:
+            self.inner_designs.pop()
+            self.clear_3d()
+
     def clear_3d(self):
+        if self.outfit_folder is not None:
+            shutil.rmtree(self.outfit_folder)
+            self.outfit_folder = None
         self.is_in_3D = False
         self.draped_pattern = None
         self.drape_status = ""
@@ -181,6 +201,21 @@ class GUIPattern:
             raise ValueError(f'Unknown drape body: {body_name}')
 
         self.clear_3d()
+        if self.inner_designs:
+            from pygarment.meshgen.outfit import drape_outfit
+            folder = self.save_path / 'outfit'
+            designs = [*self.inner_designs, deepcopy(self.design_params)]
+            try:
+                issues = drape_outfit(designs, folder, body_name=body_name)
+            finally:
+                if folder.exists():
+                    self.outfit_folder = folder
+            body = BodyParameters(Path('assets/bodies') / f'{body_name}.yaml')
+            self.draped_pattern = MetaGarment('Configured_design', body, designs[-1])
+            self.drape_status = ' · '.join(issues)
+            self.is_in_3D = True
+            return folder, 'outfit.glb'
+
         from pygarment.meshgen.boxmeshgen import BoxMesh
         from pygarment.meshgen.simulation import run_sim
         from pygarment.meshgen.sim_config import PathCofig
@@ -249,11 +284,23 @@ class GUIPattern:
         # Convert to displayable element
         mesh = trimesh.load_mesh(paths.g_sim)
 
-        # enable double-sided material for nice viewing
-        pbr_material = mesh.visual.material.to_pbr()
-        pbr_material.doubleSided = True
-        mesh.visual.material = pbr_material
+        fabric = def_sew_pattern.fabric
+        from pygarment.meshgen.render.textile import needs_textile_parts, textile_parts
+        if needs_textile_parts(fabric, paths):
+            mesh = textile_parts(mesh, fabric, paths)
+        else:
+            pbr_material = mesh.visual.material.to_pbr()
+            pbr_material.doubleSided = True
+            if fabric:
+                pbr_material.roughnessFactor = fabric.properties().roughness
+                pbr_material.metallicFactor = 0.
+            mesh.visual.material = pbr_material
         # export
+        if paths.g_features.exists():
+            from pygarment.meshgen.render.features import decorated_scene
+            mesh = decorated_scene(mesh, paths)
+        if isinstance(mesh, list):
+            mesh = trimesh.Scene(mesh)
         mesh.export(paths.g_sim_glb)
 
         self.paths_3d = paths
@@ -350,6 +397,14 @@ class GUIPattern:
             # Only add geometry if design didn't change since last drape
             if not self.is_in_3D:
                 self.clear_3d()  # Clean any saved 3D if it's not synced with current design
+            snapshots = self.save_path / 'inner_layers'
+            if snapshots.exists():
+                shutil.rmtree(snapshots)
+            if self.inner_designs and not self.is_in_3D:
+                snapshots.mkdir()
+                for index, design in enumerate(self.inner_designs, 1):
+                    (snapshots / f'layer_{index:02d}.yaml').write_text(
+                        yaml.safe_dump({'design': design}, sort_keys=False))
             self.saved_garment_archive = Path(shutil.make_archive(
                 self.save_path / '..' / f'{self.saved_garment_folder.name}_{self.id}', 'zip',
                 root_dir=self.save_path

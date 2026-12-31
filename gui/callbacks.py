@@ -10,6 +10,7 @@ from argparse import Namespace
 import numpy as np
 import shutil
 from pathlib import Path
+from assets.garment_programs.plackets import PlacketError
 import time
 
 from nicegui import ui, app, events
@@ -244,6 +245,11 @@ class GUIState:
                         self.def_flat_design_subtab(ui_elems[param], design_params[param])
             else:
                 # Leaf value
+                if 'lapel_standing' in design_params:
+                    param_name = {
+                        'stand_height': 'Stand height (ShirtCollar and Mandarin)',
+                        'lapel_standing': 'Standing back (SimpleLapel)',
+                    }.get(param, param_name)
                 p_type = design_params[param]['type']
                 val = design_params[param]['v']
                 p_range = design_params[param]['range']
@@ -256,6 +262,24 @@ class GUIState:
                         values, value=val,
                         on_change=lambda e, dic=design_params, param=param: self.update_pattern_ui_state(dic, param, e.value)
                     ).classes('w-full') 
+                elif p_type == 'color':
+                    from pygarment.fabric import valid_color
+
+                    async def set_color(e, dic=design_params, key=param):
+                        value = e.value or ''
+                        valid = valid_color(value) or (key == 'base_color' and value == '')
+                        if valid:
+                            e.sender.props(remove='error')
+                        else:
+                            e.sender.props('error')
+                        if valid and dic[key]['v'] != value:
+                            await self.update_pattern_ui_state(dic, key, value)
+
+                    field = ui.color_input(param_name, value=val, preview=True,
+                                           on_change=set_color).classes('w-full')
+                    field.props('maxlength=7 error-message="Use #RRGGBB"')
+                    field.picker.q_color.props('format-model=hex')
+                    ui_elems[param] = field
                 elif p_type == 'bool':
                     ui_elems[param] = ui.switch(
                         param_name, value=val, 
@@ -304,7 +328,7 @@ class GUIState:
                     with ui.tabs().props('vertical').classes('w-full h-full') as tabs:
                         for param in design_params:
                             # Tab
-                            self.ui_design_subtabs[param] = ui.tab(param)
+                            self.ui_design_subtabs[param] = ui.tab(param, label=param.replace('_', ' '))
                             self.ui_design_refs[param] = {}
 
                 with splitter.after:
@@ -312,6 +336,32 @@ class GUIState:
                         for param, tab_elem in self.ui_design_subtabs.items():
                             with ui.tab_panel(tab_elem).classes('w-full h-full p-0 m-0').style('gap: 0px'): 
                                 with ui.scroll_area().classes('w-full h-full p-0 m-0').style('gap: 0px'):
+                                    if param == 'waistband':
+                                        ui.label('For WaistCuff, width sets the band height. Cuff reduction replaces '
+                                                 'the waist multiplier. A pants gather of 135 sews 135 cm of pants '
+                                                 'into 100 cm of cuff.').classes('text-sm p-3')
+                                    if param == 'panel_fabrics':
+                                        ui.label('Enable Fabric first. Waist applies to the waistband, and Ankles '
+                                                 'to both pants cuffs. Each override keeps the garment color, print '
+                                                 'and cut. Disable it to use the base fabric physics.').classes('text-sm p-3')
+                                    if param == 'fabric':
+                                        ui.label('Enable to override simulation defaults for this garment. Blend percent '
+                                                 'is the share of the second fiber. Adjust cut reduces Shirt width '
+                                                 'by 6% for jersey or 10% for rib knit. Other cuts keep their dimensions. '
+                                                 'Surface detail shows stitches in 3D. Stitch scale is a percentage '
+                                                 'and only changes the rendered fabric. Choose colors or type #RRGGBB. '
+                                                 'Blank base inherits the layer color. Print repeat is approximate in cm.'
+                                                 ).classes('text-sm p-3')
+                                    if param == 'epaulettes':
+                                        ui.label('Choose Shirt or FittedShirt. Arm inset and neck clearance measure '
+                                                 'from each end of the shoulder seam in cm. Vertical slots run '
+                                                 'along the tab.').classes('text-sm p-3')
+                                    if param == 'pocket':
+                                        ui.label('Inset measures from center front. Drop measures down from the '
+                                                 'neck opening. Dimensions are in cm.').classes('text-sm p-3')
+                                    if param == 'buttons':
+                                        ui.label('Choose Shirt or FittedShirt under Meta. Buttons override Open front. '
+                                                 'Dimensions are in cm. Open top counts unfastened buttons from the neck.').classes('text-sm p-3')
                                     self.def_flat_design_subtab(
                                         self.ui_design_refs[param],
                                         design_params[param],
@@ -409,6 +459,12 @@ class GUIState:
             self.ui_drape_body = self.create_body_selector()
             self.ui_drape_button = ui.button('Drape current design', on_click=self.update_3d_scene)
 
+        with ui.row().classes('items-center'):
+            ui.button('Add inner layer', on_click=lambda: self.change_layers(True))
+            self.undo_layer = ui.button('Remove last layer', on_click=lambda: self.change_layers(False))
+            self.undo_layer.disable()
+            self.layer_status = ui.label('Current design only')
+
         self.ui_drape_status = ui.label().classes('text-amber-800 self-start')
         self.ui_drape_status.set_visibility(False)
 
@@ -482,6 +538,23 @@ class GUIState:
             self.ui_pattern_body.enable()
             self.ui_drape_body.enable()
             self.ui_drape_button.enable()
+
+    def change_layers(self, add):
+        if self.drape_running or self.body_switching:
+            return
+        if add:
+            if self.pattern_state.pattern_preview is None:
+                ui.notify('Choose a garment first')
+                return
+            self.pattern_state.add_inner_layer()
+        else:
+            self.pattern_state.remove_inner_layer()
+        self.clear_drape_preview()
+        count = len(self.pattern_state.inner_designs)
+        self.undo_layer.set_enabled(bool(count))
+        self.layer_status.set_text(
+            f'Inner layers: {count} · Edit the outer garment in 2D' if count else 'Current design only')
+        self.ui_drape_button.set_text('Drape outfit' if count else 'Drape current design')
 
     def clear_drape_preview(self):
         self.ui_drape_status.set_visibility(False)
@@ -598,7 +671,7 @@ class GUIState:
             print(e)
             self.spin_dialog.close()  # If open
             ui.notify(
-                'Failed to generate pattern correctly. Try different parameter values',
+                str(e) if isinstance(e, PlacketError) else 'Failed to generate pattern correctly. Try different parameter values',
                 type='negative',
                 close_button=True,
                 position='center'
